@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+campaigns/*/output/
+campaigns/*/.cache/
+campaigns/*/cache/
+campaigns/*/.leadscout/
+dist/
+build/
+*.egg-info/

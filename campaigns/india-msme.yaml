@@ -1,0 +1,32 @@
+name: india-msme
+description: India MSME prospect research template; import a public company list and verify MSME status from an authoritative source.
+output_dir: output
+country: IN
+target: MSME candidate
+render_js: false
+user_agent: "Leadscout/0.1 (public B2B research; configure an identifying contact URL before production use)"
+sources:
+  - type: seed_csv
+    name: fictional_template
+    path: india-msme-seed.csv
+limits:
+  max_companies: 100
+  max_pages_per_site: 6
+  max_probes_per_domain: 3
+  timeout_seconds: 12
+  rate_limit_seconds: 1.5
+  smtp_timeout_seconds: 6
+  smtp_rate_limit_seconds: 2.5
+enrich:
+  provider: none
+  services_file: services.md
+scoring:
+  row_mode: company
+  weights:
+    website: 10
+    public_contact: 15
+    verified_email: 25
+    catch_all: 8
+    decision_maker: 20
+    insights: 10
+    target_match: 12

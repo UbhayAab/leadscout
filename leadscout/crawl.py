@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import re
+from urllib.parse import urljoin, urlparse
+
+from bs4 import BeautifulSoup
+
+from .fetch import FetchBlocked, PoliteFetcher
+from .io import stable_id
+
+
+PAGE_HINTS = ("about", "contact", "team", "people", "leadership", "service", "solution", "career", "company")
+ATS_HOSTS = {"greenhouse.io": "greenhouse", "lever.co": "lever", "ashbyhq.com": "ashby",
+             "workable.com": "workable", "smartrecruiters.com": "smartrecruiters", "recruitee.com": "recruitee"}
+
+
+def _same_site(url: str, domain: str) -> bool:
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    return host == domain or host.endswith("." + domain)
+
+
+def _plain_text(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
+        tag.decompose()
+    return re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+
+
+def _page_kind(url: str, title: str = "") -> str:
+    value = (url + " " + title).lower()
+    for hint in PAGE_HINTS:
+        if hint in value:
+            return hint
+    return "homepage"
+
+
+def _structured_addresses(soup: BeautifulSoup) -> list[str]:
+    values = [node.get_text(" ", strip=True) for node in soup.select("address,[itemprop=address]")]
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            import json
+            payload = json.loads(script.string or script.get_text())
+        except (ValueError, TypeError):
+            continue
+        stack = [payload]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                address = item.get("address")
+                if isinstance(address, str):
+                    values.append(address)
+                elif isinstance(address, dict):
+                    line = ", ".join(str(address.get(k, "")).strip() for k in ("streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry") if address.get(k))
+                    if line:
+                        values.append(line)
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+    return list(dict.fromkeys(v for v in values if v and len(v) <= 500))
+
+
+def _render_html(url: str, timeout: int) -> str:
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError("Install leadscout[render] to enable optional browser rendering") from exc
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            return page.content()
+        finally:
+            browser.close()
+
+
+def crawl_companies(companies: list[dict], config: dict, *, fetcher: PoliteFetcher | None = None,
+                    render_js: bool | None = None, completed: set[str] | None = None, checkpoint=None) -> list[dict]:
+    limits = config["limits"]
+    fetcher = fetcher or PoliteFetcher(user_agent=config.get("user_agent", "Leadscout/0.1 public research"),
+        timeout=limits["timeout_seconds"], delay=limits["rate_limit_seconds"])
+    max_pages = int(limits["max_pages_per_site"])
+    use_render = config.get("render_js", False) if render_js is None else render_js
+    records = []
+    completed = completed or set()
+    for company in companies:
+        if not company.get("website") or not company.get("domain"):
+            continue
+        if company["company_id"] in completed:
+            continue
+        company_rows = []
+        home = company["website"].rstrip("/") + "/"
+        queue = [home]
+        seen = set()
+        while queue and len(seen) < max_pages:
+            url = queue.pop(0)
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                response = fetcher.get(url)
+                html = response.text
+                if use_render and _page_kind(url) in {"homepage", "career", "team", "about"}:
+                    try:
+                        html = _render_html(response.url, limits["timeout_seconds"])
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
+                soup = BeautifulSoup(html, "html.parser")
+                title = soup.title.get_text(" ", strip=True) if soup.title else ""
+                text = _plain_text(html)
+                ats_detected = sorted({platform for a in soup.select("a[href]") for host, platform in ATS_HOSTS.items()
+                    if (urlparse(urljoin(response.url, a.get("href", ""))).hostname or "").lower().endswith(host)})
+                company_rows.append({"page_id": stable_id(company["company_id"], response.url), "company_id": company["company_id"],
+                    "domain": company["domain"], "url": response.url, "status": response.status,
+                    "kind": _page_kind(response.url, title), "title": title, "text": text,
+                    "text_chars": len(text), "links": [{"url": urljoin(response.url, a.get("href", "")), "text": a.get_text(" ", strip=True)} for a in soup.select("a[href]")],
+                    "people_blocks": [n.get_text(" ", strip=True) for n in soup.select("h1,h2,h3,h4,[class*=team],[class*=person],[class*=member]")],
+                    "addresses": _structured_addresses(soup),
+                    "ats_detected": ats_detected, "source": "public_site"})
+                links = []
+                for anchor in soup.select("a[href]"):
+                    href = urljoin(response.url, anchor.get("href", "")).split("#", 1)[0]
+                    label = anchor.get_text(" ", strip=True)
+                    if href.startswith(("http://", "https://")) and _same_site(href, company["domain"]) and any(h in (href + " " + label).lower() for h in PAGE_HINTS):
+                        if href not in seen and href not in queue:
+                            links.append(href)
+                queue.extend(links)
+            except (FetchBlocked, OSError, TimeoutError, ValueError) as exc:
+                company_rows.append({"page_id": stable_id(company["company_id"], url), "company_id": company["company_id"],
+                    "domain": company["domain"], "url": url, "status": 0, "kind": _page_kind(url),
+                    "title": "", "text": "", "text_chars": 0, "error": type(exc).__name__, "source": "public_site"})
+        records.extend(company_rows)
+        if checkpoint:
+            checkpoint(company["company_id"], company_rows)
+    return records

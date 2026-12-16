@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "leadscout"
+version = "0.1.0"
+description = "Public-source B2B company discovery and research"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = ["PyYAML>=6.0", "beautifulsoup4>=4.12", "dnspython>=2.6"]
+
+[project.optional-dependencies]
+render = ["playwright>=1.48"]
+llm-openai = ["openai>=1.40"]
+llm-anthropic = ["anthropic>=0.34"]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+leadscout = "leadscout.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["leadscout*"]
+
+[tool.setuptools.package-data]
+leadscout = ["company_insights.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
