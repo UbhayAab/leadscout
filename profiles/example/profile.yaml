@@ -1,0 +1,22 @@
+name: Alex Example
+email: alex@example.com
+signature: Alex Example
+links:
+  linkedin: https://example.com/alex
+resume_path: example-resume.pdf
+target_titles:
+  - Product Manager
+  - Product Lead
+seniority:
+  - mid
+  - senior
+locations:
+  - Remote
+  - United States
+remote_rules:
+  remote_only: true
+salary_notes: Fictional example only. Replace privately.
+keywords:
+  - product
+  - SaaS
+exclude: []

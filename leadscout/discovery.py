@@ -68,9 +68,17 @@ def parse_ats_board(platform: str, slug: str, payload: object, *, company="", co
         org_name = (org.get("name") if isinstance(org, dict) else org) or company or slug
         url = job.get("absolute_url") or job.get("hostedUrl") or job.get("url") or job.get("applyUrl") or job.get("careers_url") or site
         website = company_website or job.get("company_url") or job.get("companyWebsite") or (org.get("url") if isinstance(org, dict) else "")
-        item = company_row(org_name, website, f"ats:{platform}", url, board=platform, board_slug=slug)
+        job_info = {"title": job.get("title") or job.get("text") or "",
+                    "description": job.get("content") or job.get("description") or "",
+                    "location": job.get("location") or job.get("categories", {}).get("location", "") if isinstance(job.get("categories", {}), dict) else job.get("location", ""),
+                    "url": url, "source": f"ats:{platform}"}
+        item = company_row(org_name, website, f"ats:{platform}", url, board=platform, board_slug=slug, jobs=[job_info])
         if item:
-            rows.append(item)
+                existing = next((r for r in rows if r["domain"] == item["domain"]), None)
+                if existing:
+                    existing.setdefault("jobs", []).append(job_info)
+                else:
+                    rows.append(item)
     return rows
 
 
@@ -112,8 +120,13 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
             if kind in {"seed_csv", "search_csv"}:
                 path = campaign_path(config, source["path"])
                 for row in _read_csv(path):
+                    normalized = {str(k).casefold().strip(): v for k, v in row.items()}
                     site = row.get("website") or row.get("domain") or row.get("url") or ""
-                    item = company_row(row.get("name") or row.get("company"), site, kind, str(path), **{k: v for k, v in row.items() if k not in {"name", "company", "website", "domain", "url"} and v})
+                    job_title = normalized.get("title") or normalized.get("job title") or normalized.get("position")
+                    jobs = ([{"title": job_title, "description": normalized.get("description", ""),
+                              "location": normalized.get("location", ""), "source": kind}] if job_title else [])
+                    item = company_row(row.get("name") or row.get("company") or row.get("company name"), site, kind, str(path),
+                        jobs=jobs, **{k: v for k, v in row.items() if k not in {"name", "company", "website", "domain", "url"} and v})
                     if item:
                         output.setdefault(item["domain"], item)
             elif kind == "yc_directory":
@@ -138,7 +151,10 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
                 for hit in payload.get("hits", []):
                     text = BeautifulSoup(hit.get("comment_text") or "", "html.parser").get_text(" ", strip=True)
                     for domain in set(re.findall(r"(?<![\w@])(?:https?://)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(?:/[^\s<]*)?", text, re.I)):
-                        item = company_row(domain.split(".")[0].replace("-", " ").title(), domain, kind, hit.get("url") or url)
+                        role = re.search(r"(?i)\b(software engineer|product manager|product lead|designer|data scientist|sales manager|account executive|engineering manager|founder|marketing manager)\b", text)
+                        item = company_row(domain.split(".")[0].replace("-", " ").title(), domain, kind, hit.get("url") or url,
+                            jobs=[{"title": role.group(1) if role else "", "description": text,
+                                   "location": "Remote" if re.search(r"(?i)\bremote\b", text) else "", "source": kind}])
                         if item:
                             output.setdefault(item["domain"], item)
             elif kind == "ats":
@@ -166,6 +182,48 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
                             item = company_row(title, site, kind, link, funding_source=feed_url)
                             if item:
                                 output.setdefault(item["domain"], item)
+            elif kind in {"remoteok", "jobicy", "weworkremotely"}:
+                source_urls = {
+                    "remoteok": source.get("url", "https://remoteok.com/api"),
+                    "jobicy": source.get("url", "https://jobicy.com/api/v2/remote-jobs?count=50"),
+                    "weworkremotely": source.get("url", "https://weworkremotely.com/remote-jobs.rss")}
+                text = fetcher.get(source_urls[kind]).text
+                jobs = []
+                if kind == "remoteok":
+                    payload = json.loads(text)
+                    jobs = [x for x in payload if isinstance(x, dict) and x.get("id")]
+                elif kind == "jobicy":
+                    jobs = json.loads(text).get("jobs", [])
+                else:
+                    root = ET.fromstring(text)
+                    jobs = [{"title": _xml_text(item, "title"), "url": _xml_text(item, "link"),
+                             "description": _xml_text(item, "description"), "company_name": _xml_text(item, "company")}
+                            for item in root.findall(".//item")]
+                for job in jobs:
+                    title_text = job.get("title", "")
+                    rss_company, separator, rss_title = title_text.partition(":")
+                    company = job.get("company_name") or job.get("company") or job.get("companyName") or (rss_company.strip() if separator else kind)
+                    site = job.get("company_url") or job.get("companyUrl") or job.get("company_website") or job.get("companyWebsite")
+                    job_info = {"title": job.get("position") or job.get("title") or job.get("jobTitle") or (rss_title.strip() if separator else ""),
+                        "description": job.get("description") or job.get("jobDescription", ""),
+                        "location": job.get("location") or job.get("jobGeo", "Remote"),
+                        "url": job.get("url"), "source": kind,
+                        "attribution_url": job.get("url") if kind in {"remoteok", "jobicy", "weworkremotely"} else ""}
+                    # WWR's public RSS often omits a company website. Keep the attributed listing
+                    # as a job lead, with no invented company domain to crawl or contact.
+                    if not site and kind == "weworkremotely":
+                        item = {"company_id": stable_id(kind, company), "name": company, "domain": "", "website": "",
+                                "source": kind, "source_url": job.get("url") or source_urls[kind], "jobs": [job_info]}
+                        output.setdefault(item["company_id"], item)
+                        continue
+                    item = company_row(company, site, kind, job.get("url") or source_urls[kind], jobs=[job_info],
+                        attribution_url=job_info["attribution_url"])
+                    if item:
+                        prior = output.get(item["domain"])
+                        if prior:
+                            prior.setdefault("jobs", []).extend(item["jobs"])
+                        else:
+                            output[item["domain"]] = item
             elif kind == "directory":
                 url = source["url"]
                 res = fetcher.get(url)

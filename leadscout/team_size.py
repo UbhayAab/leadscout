@@ -4,7 +4,7 @@ import re
 
 
 SIZE_PATTERNS = (
-    re.compile(r"(?i)\b(?:team|company|organization|employees|staff|people)\D{0,30}(\d{1,6})\s*(?:-|to|–|—)\s*(\d{1,6})\s*(?:employees|people|staff|team members)?\b"),
+    re.compile(r"(?i)\b(?:team|company|organization|employees|staff|people)\D{0,30}(\d{1,6})\s*(?:-|to|\u2013|\u2014)\s*(\d{1,6})\s*(?:employees|people|staff|team members)?\b"),
     re.compile(r"(?i)\b(\d{1,6})\+\s*(?:employees|people|staff|team members)\b"),
     re.compile(r"(?i)\b(?:team size|employees|staff)\D{0,12}(\d{1,6})\b"),
 )

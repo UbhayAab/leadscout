@@ -3,6 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import csv
+
+from .profiles import init_profile, load_profile
+from .demo import run_fixture
+from .funnel import render_report
+from .outreach import connect_ledger, due_followups, send_drafts, send_followups, check_inbox
+from .io import read_jsonl
 
 from .config import load_campaign
 from .pipeline import (FILES, output_dir, run_all, stage_contacts, stage_crawl, stage_discover,
@@ -21,11 +28,95 @@ def _parser():
         p.add_argument("--seed-csv", help="Import a public seed CSV before configured campaign sources")
         if command in {"crawl", "run"}:
             p.add_argument("--render-js", action="store_true", help="Opt in to Playwright rendering for public pages")
+    init = sub.add_parser("init", help="Create an isolated private user profile")
+    init.add_argument("name")
+    for command in ("dry-run", "profile-run", "draft", "send", "follow-up", "inbox", "report", "suppress"):
+        p = sub.add_parser(command)
+        p.add_argument("name")
+        if command in {"dry-run", "draft", "send", "follow-up"}:
+            p.add_argument("--mode", choices=("job", "sales"), default="job")
+        if command == "dry-run":
+            p.add_argument("--max-companies", type=int, default=10)
+        if command == "profile-run":
+            p.add_argument("--max-companies", type=int)
+            p.add_argument("--render-js", action="store_true")
+        if command == "send":
+            p.add_argument("--live", action="store_true", help="Required to send email")
+            p.add_argument("--allow-catch-all", action="store_true")
+            p.add_argument("--daily-cap", type=int, default=20)
+        if command == "follow-up":
+            p.add_argument("--live", action="store_true", help="Required to send email")
+            p.add_argument("--after-days", type=int, default=4)
+        if command == "suppress":
+            p.add_argument("email")
+            p.add_argument("--reason", default="manual suppression")
     return parser
 
 
 def main(argv=None):
     args = _parser().parse_args(argv)
+    if args.command == "init":
+        print(init_profile(args.name))
+        return
+    if args.command == "report":
+        path, _ = load_profile(args.name)
+        data = path / "data"
+        report = render_report(data, data / "ledger.sqlite", args.name)
+        (data / "report.md").write_text(report, encoding="utf-8")
+        print(report, end="")
+        return
+    if args.command == "suppress":
+        path, _ = load_profile(args.name)
+        db = connect_ledger(path / "data" / "ledger.sqlite")
+        db.execute("INSERT OR IGNORE INTO suppressions(profile,email,reason,added_at) VALUES(?,?,?,datetime('now'))",
+                   (args.name, args.email.strip().lower(), args.reason))
+        db.commit()
+        print(json.dumps({"suppressed": args.email.strip().lower()}))
+        return
+    if args.command == "dry-run":
+        path, profile = load_profile(args.name)
+        print(json.dumps(run_fixture(path, profile, args.mode, args.max_companies), indent=2))
+        return
+    if args.command == "profile-run":
+        path, profile = load_profile(args.name)
+        config = load_campaign(path / "campaigns" / f"{args.mode}.yaml")
+        config["_profile"] = profile
+        result = run_all(config, max_companies=args.max_companies, render_js=args.render_js)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return
+    if args.command == "draft":
+        path, profile = load_profile(args.name)
+        rows = read_jsonl(path / "data" / args.mode / "scored.jsonl")
+        template = path / "templates" / f"{args.mode}.j2"
+        from .outreach import write_drafts
+        services = (path / "services.md").read_text(encoding="utf-8") if args.mode == "sales" and (path / "services.md").exists() else ""
+        drafts = write_drafts(rows, profile, template, args.mode, path / "data" / args.mode / "drafts", services)
+        print(json.dumps({"drafts": len(drafts), "output": str(path / "data" / args.mode / "drafts")}, indent=2))
+        return
+    if args.command == "send":
+        path, profile = load_profile(args.name)
+        draft_dir = path / "data" / args.mode / "drafts"
+        drafts = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(draft_dir.glob("*.json"))]
+        db = connect_ledger(path / "data" / "ledger.sqlite")
+        verified = {row.get("address", row.get("value", "")).strip().lower() for row in read_jsonl(path / "data" / args.mode / "verified.jsonl")
+                    if row.get("outcome") == "deliverable" or (args.allow_catch_all and row.get("outcome") == "catch_all")}
+        result = send_drafts(db, args.name, profile, args.mode, drafts, live=args.live,
+                             allow_catch_all=args.allow_catch_all, daily_cap=args.daily_cap,
+                             verified_addresses=verified)
+        print(json.dumps(result, indent=2))
+        return
+    if args.command == "follow-up":
+        path, profile = load_profile(args.name)
+        db = connect_ledger(path / "data" / "ledger.sqlite")
+        check_inbox(db, args.name)
+        rows = due_followups(db, days=args.after_days)
+        print(json.dumps(send_followups(db, rows, profile, live=args.live), indent=2))
+        return
+    if args.command == "inbox":
+        path, _ = load_profile(args.name)
+        db = connect_ledger(path / "data" / "ledger.sqlite")
+        print(json.dumps(check_inbox(db, args.name), indent=2))
+        return
     config = load_campaign(args.campaign)
     if args.seed_csv:
         config.setdefault("sources", []).insert(0, {"type": "seed_csv", "path": str(Path(args.seed_csv).expanduser().resolve()), "name": "cli_seed_import"})

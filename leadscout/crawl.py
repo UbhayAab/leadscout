@@ -116,7 +116,9 @@ def crawl_companies(companies: list[dict], config: dict, *, fetcher: PoliteFetch
                     "domain": company["domain"], "url": response.url, "status": response.status,
                     "kind": _page_kind(response.url, title), "title": title, "text": text,
                     "text_chars": len(text), "links": [{"url": urljoin(response.url, a.get("href", "")), "text": a.get_text(" ", strip=True)} for a in soup.select("a[href]")],
-                    "people_blocks": [n.get_text(" ", strip=True) for n in soup.select("h1,h2,h3,h4,[class*=team],[class*=person],[class*=member]")],
+                    "people_blocks": ([n.get_text(" ", strip=True) for n in soup.select(
+                        "h1,h2,h3,h4,[class*=team],[class*=person],[class*=member],footer")]
+                        + _schema_people(soup)),
                     "addresses": _structured_addresses(soup),
                     "ats_detected": ats_detected, "source": "public_site"})
                 links = []
@@ -135,3 +137,26 @@ def crawl_companies(companies: list[dict], config: dict, *, fetcher: PoliteFetch
         if checkpoint:
             checkpoint(company["company_id"], company_rows)
     return records
+
+
+def _schema_people(soup: BeautifulSoup) -> list[str]:
+    import json
+    found = []
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            value = json.loads(script.string or script.get_text())
+        except (ValueError, TypeError):
+            continue
+        stack = [value]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                kind = item.get("@type", [])
+                if isinstance(kind, str):
+                    kind = [kind]
+                if "Person" in kind and item.get("name"):
+                    found.append(f"{item['name']} {item.get('jobTitle', '')}")
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+    return found

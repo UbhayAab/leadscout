@@ -8,6 +8,17 @@ campaigns/*/output/
 campaigns/*/.cache/
 campaigns/*/cache/
 campaigns/*/.leadscout/
+profiles/*/data/
+profiles/*/profile.yaml
+profiles/*/templates/*
+!profiles/example/profile.yaml
+!profiles/example/templates/*.j2
+profiles/*/services.md
+!profiles/example/services.md
+profiles/*/campaigns/*/output/
+!profiles/example/data/
+profiles/example/data/*
+!profiles/example/data/*.csv
 dist/
 build/
 *.egg-info/

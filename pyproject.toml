@@ -9,7 +9,7 @@ description = "Public-source B2B company discovery and research"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-dependencies = ["PyYAML>=6.0", "beautifulsoup4>=4.12", "dnspython>=2.6"]
+dependencies = ["PyYAML>=6.0", "beautifulsoup4>=4.12", "dnspython>=2.6", "Jinja2>=3.1"]
 
 [project.optional-dependencies]
 render = ["playwright>=1.48"]

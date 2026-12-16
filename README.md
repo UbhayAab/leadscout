@@ -1,16 +1,79 @@
 # Leadscout
 
-Leadscout builds B2B company prospect lists from public sources. It discovers
-companies, crawls allowed public website pages, extracts business contact
-details, finds people and titles, records evidence-backed size signals, checks
-email-domain and SMTP recipient responses, summarizes company context, scores
-records, and exports a CSV.
+Leadscout is one multi-user funnel with job-search and sales modes. Each named
+profile has isolated personal data, campaign settings, templates, and a local
+SQLite outreach ledger. Company research remains based on public, permitted
+sources, with CSV import for sources that require a human export.
 
-It is research and list-building software. It has no email delivery, application,
-or outreach feature. SMTP verification ends after a recipient probe and server
-close. It does not transmit a message body.
+## Job seekers
 
-## Quickstart
+Create a private profile, add your resume and preferences, then collect leads
+from configured job sources. Run the offline example first to inspect the full
+funnel without network access:
+
+```sh
+python -m pip install -e .
+leadscout init alex
+# edit profiles/alex/profile.yaml and profiles/alex/campaigns/job.yaml
+leadscout dry-run example --mode job --max-companies 10
+leadscout run-profile alex --mode job --max-companies 10
+leadscout draft alex --mode job
+leadscout report alex
+```
+
+`profiles/alex/data/jobs.csv` accepts a LinkedIn export or another permitted
+CSV with company, website, title, description, and location columns. The
+campaign supports public Greenhouse, Lever, Ashby, Workable, SmartRecruiters,
+and Recruitee boards, HN Who's Hiring, the public YC directory, funding RSS,
+Remote OK, Jobicy, and We Work Remotely RSS. Configure actual public board
+slugs and feeds in your profile campaign. Jobicy asks clients to retain source
+URLs and avoid polling more than hourly; We Work Remotely permits RSS use with
+attribution. Remote OK listing output must preserve the listing link and
+attribution; review its current API terms before use. [Jobicy API fair use](https://github.com/Jobicy/remote-jobs-api),
+[We Work Remotely RSS](https://weworkremotely.com/remote-job-rss-feed),
+[Remote OK API notes](https://www.remoteok.com/faq).
+
+## Sales
+
+Sales mode uses the same company, people, and verification funnel. Add a company
+CSV and your services description, then create drafts for review:
+
+```sh
+python -m pip install -e .
+leadscout init studio
+# edit profiles/studio/campaigns/sales.yaml and profiles/studio/services.md
+leadscout dry-run example --mode sales --max-companies 10
+leadscout run-profile studio --mode sales --max-companies 10
+leadscout draft studio --mode sales
+leadscout report studio
+```
+
+`profiles/studio/templates/sales.j2` is a Jinja2 template. The sales draft
+includes an opt-out line. Generated drafts are files in the private profile
+data folder and are never sent by `draft`.
+
+## Safety before sending
+
+Sending is disabled unless the operator explicitly runs `leadscout send NAME
+--mode MODE --live`. The code accepts only addresses present in the campaign's
+verification output with `deliverable` status. `catch_all` requires
+`--allow-catch-all`. The default cap is 20 messages per profile per UTC day and
+2 per company. A SQLite ledger prevents repeat first-contact messages across
+campaigns, records suppressions, and tracks replies and bounces. A current-run
+bounce breaker stops on a bounce rate above 5% or 3 failed deliveries. Sends
+are spaced randomly. Follow-ups are one per message after 4 days by default,
+threaded with `In-Reply-To` and `References`, and skipped if a reply or bounce
+was recorded. `leadscout inbox NAME` checks IMAP for replies and DSNs.
+
+Set SMTP and IMAP credentials only in environment variables:
+`LEADSCOUT_SMTP_HOST`, `LEADSCOUT_SMTP_PORT`, `LEADSCOUT_SMTP_USER`,
+`LEADSCOUT_SMTP_PASSWORD`, `LEADSCOUT_SMTP_SSL`, and matching
+`LEADSCOUT_IMAP_*` values. Keep volume low, warm up sending domains, honor
+suppression and opt-out requests, and check the laws that apply to sender,
+recipient, source, purpose, and jurisdiction before sending. Drafts are the
+review step; never use a patient-care or primary business domain for cold mail.
+
+## Legacy campaign quickstart
 
 ```sh
 python -m venv .venv

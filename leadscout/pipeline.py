@@ -11,6 +11,8 @@ from .enrich import enrich_companies
 from .io import read_jsonl, stable_id, write_jsonl
 from .people import find_people
 from .verify import verify_contacts
+from .funnel import role_matches
+from .jobsearch import infer_team_size
 
 
 FILES = {"discover": "companies.jsonl", "crawl": "pages.jsonl", "contacts": "contacts.jsonl",
@@ -23,6 +25,21 @@ def output_dir(config: dict, override: str | Path | None = None) -> Path:
 
 def stage_discover(config, out, *, limit=None, fetcher=None):
     rows = discover(config, limit=limit, fetcher=fetcher)
+    if config.get("campaign_type") == "job" and config.get("_profile"):
+        profile = config["_profile"]
+        filtered = []
+        for company in rows:
+            jobs = company.get("jobs", [])
+            if not jobs:
+                company["role_match_status"] = "unknown"
+                filtered.append(company)
+                continue
+            matches = [job for job in jobs if role_matches(job, profile)[0]]
+            if matches:
+                company["jobs"] = matches
+                company["target_match"] = True
+                filtered.append(company)
+        rows = filtered
     return write_jsonl(out / FILES["discover"], rows, merge_key="company_id")
 
 
@@ -80,6 +97,14 @@ def stage_verify(config, out, *, checker=None):
 
 def stage_enrich(config, out):
     rows = enrich_companies(read_jsonl(out / FILES["discover"]), read_jsonl(out / FILES["crawl"]), config)
+    by_company = {}
+    for page in read_jsonl(out / FILES["crawl"]):
+        signal = infer_team_size(page.get("text", ""))
+        if signal.get("employee_count") is not None:
+            by_company.setdefault(page.get("company_id"), signal)
+    for row in rows:
+        if row.get("company_id") in by_company:
+            row["team_size_signal"] = by_company[row["company_id"]]
     return write_jsonl(out / FILES["enrich"], rows, merge_key="company_id")
 
 
@@ -149,6 +174,7 @@ def score_rows(config, out):
             rows.append({"lead_id": stable_id(company.get("company_id"), person.get("person_id") if person else "company"),
                 "company_id": company.get("company_id"), "company": company.get("name"), "domain": company.get("domain"),
                 "website": company.get("website"), "country": company.get("country", ""), "sector": company.get("sector", ""),
+                "source_url": company.get("source_url", ""),
                 "person": person.get("name", "") if person else "", "title": person.get("title", "") if person else "",
                 "email": selected_email, "email_inferred": bool(not emails and candidate),
                 "email_status": best_verification.get("outcome", "unknown") if best_verification else ("unverified_pattern" if candidate else "unknown"),
@@ -167,7 +193,7 @@ def stage_export(config, out):
     rows = read_jsonl(out / "scored.jsonl")
     path = out / "leads.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["company_id", "company", "domain", "website", "country", "sector", "person", "title", "email", "email_inferred", "email_status", "contact_count", "pain_points", "score", "score_reasons", "source"]
+    fields = ["company_id", "company", "domain", "website", "country", "sector", "person", "title", "email", "email_inferred", "email_status", "contact_count", "pain_points", "score", "score_reasons", "source", "source_url"]
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()

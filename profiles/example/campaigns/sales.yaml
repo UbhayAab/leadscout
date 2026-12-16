@@ -1,0 +1,13 @@
+name: fictional-example-sales
+campaign_type: sales
+output_dir: ../data/sales
+sources:
+  - type: seed_csv
+    path: ../data/companies.csv
+    name: fictional_example_import
+limits:
+  max_companies: 100
+  max_pages_per_site: 10
+  rate_limit_seconds: 1
+scoring:
+  row_mode: person

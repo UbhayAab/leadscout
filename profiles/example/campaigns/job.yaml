@@ -1,0 +1,22 @@
+name: fictional-example-job-search
+campaign_type: job
+output_dir: ../data/job
+sources:
+  - type: seed_csv
+    path: ../data/jobs.csv
+    name: fictional_example_import
+  - type: ats
+    boards: []
+  - type: hn_hiring
+  - type: yc_directory
+  - type: remoteok
+  - type: weworkremotely
+  - type: jobicy
+  - type: funding_rss
+    urls: []
+limits:
+  max_companies: 100
+  max_pages_per_site: 10
+  rate_limit_seconds: 1
+scoring:
+  row_mode: person
