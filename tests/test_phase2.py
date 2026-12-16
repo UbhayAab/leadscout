@@ -30,6 +30,22 @@ def test_role_filter_deterministic_keyword_matches(i):
     assert not role_matches({**good, "title": "Other"}, p)[0]
 
 
+def test_llm_judge_excludes_private_profile_fields(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from leadscout.llm_judge import build_judge
+    seen = []
+    completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"match": true}'))])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: (seen.append(kwargs) or completion))))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=lambda: client))
+    monkeypatch.setenv("LEADSCOUT_LLM_JUDGE_MODEL", "fixture-model")
+    judge = build_judge("openai")
+    assert judge({"title": "Product Manager", "description": "Remote"},
+        {"target_titles": ["Product Manager"], "email": "private@example.invalid", "salary_notes": "private", "signature": "Hidden"})
+    request = str(seen[0])
+    assert "private@example.invalid" not in request and "salary_notes" not in request and "Hidden" not in request
+
+
 @pytest.mark.parametrize("index", range(12))
 def test_profile_name_validation(index, tmp_path):
     invalid = ["../escape", "a/b", "two words", "", ".hidden", "x" * 60]

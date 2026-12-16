@@ -40,6 +40,7 @@ def _parser():
         if command == "profile-run":
             p.add_argument("--max-companies", type=int)
             p.add_argument("--render-js", action="store_true")
+            p.add_argument("--llm-judge", choices=("openai", "anthropic"), help="Optional paid relevance judge, after deterministic filters")
         if command == "send":
             p.add_argument("--live", action="store_true", help="Required to send email")
             p.add_argument("--allow-catch-all", action="store_true")
@@ -81,6 +82,9 @@ def main(argv=None):
         path, profile = load_profile(args.name)
         config = load_campaign(path / "campaigns" / f"{args.mode}.yaml")
         config["_profile"] = profile
+        if args.llm_judge:
+            from .llm_judge import build_judge
+            config["_llm_judge"] = build_judge(args.llm_judge)
         result = run_all(config, max_companies=args.max_companies, render_js=args.render_js)
         print(json.dumps(result, indent=2, sort_keys=True))
         return

@@ -33,6 +33,13 @@ attribution; review its current API terms before use. [Jobicy API fair use](http
 [We Work Remotely RSS](https://weworkremotely.com/remote-job-rss-feed),
 [Remote OK API notes](https://www.remoteok.com/faq).
 
+An optional relevance judge can run after deterministic profile filters with
+`leadscout profile-run alex --mode job --llm-judge openai` or `anthropic`. Install
+the matching optional dependency and set `LEADSCOUT_LLM_JUDGE_MODEL` plus the
+provider's normal API key environment variable. Only job details and role
+preferences are sent; profile contact information, resume path, signature, and
+salary notes are excluded. No judge call happens unless the flag is provided.
+
 ## Sales
 
 Sales mode uses the same company, people, and verification funnel. Add a company

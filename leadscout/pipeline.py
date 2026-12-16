@@ -34,7 +34,7 @@ def stage_discover(config, out, *, limit=None, fetcher=None):
                 company["role_match_status"] = "unknown"
                 filtered.append(company)
                 continue
-            matches = [job for job in jobs if role_matches(job, profile)[0]]
+            matches = [job for job in jobs if role_matches(job, profile, config.get("_llm_judge"))[0]]
             if matches:
                 company["jobs"] = matches
                 company["target_match"] = True
