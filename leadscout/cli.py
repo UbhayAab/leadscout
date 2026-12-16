@@ -30,17 +30,13 @@ def _parser():
             p.add_argument("--render-js", action="store_true", help="Opt in to Playwright rendering for public pages")
     init = sub.add_parser("init", help="Create an isolated private user profile")
     init.add_argument("name")
-    for command in ("dry-run", "profile-run", "draft", "send", "follow-up", "inbox", "report", "suppress"):
+    for command in ("dry-run", "draft", "send", "follow-up", "inbox", "report", "suppress"):
         p = sub.add_parser(command)
         p.add_argument("name")
         if command in {"dry-run", "draft", "send", "follow-up"}:
             p.add_argument("--mode", choices=("job", "sales"), default="job")
         if command == "dry-run":
             p.add_argument("--max-companies", type=int, default=10)
-        if command == "profile-run":
-            p.add_argument("--max-companies", type=int)
-            p.add_argument("--render-js", action="store_true")
-            p.add_argument("--llm-judge", choices=("openai", "anthropic"), help="Optional paid relevance judge, after deterministic filters")
         if command == "send":
             p.add_argument("--live", action="store_true", help="Required to send email")
             p.add_argument("--allow-catch-all", action="store_true")
@@ -51,6 +47,13 @@ def _parser():
         if command == "suppress":
             p.add_argument("email")
             p.add_argument("--reason", default="manual suppression")
+    profile_run = sub.add_parser("run-profile", aliases=["profile-run"])
+    profile_run.add_argument("name")
+    profile_run.add_argument("--mode", choices=("job", "sales"), default="job")
+    profile_run.add_argument("--max-companies", type=int)
+    profile_run.add_argument("--output-dir")
+    profile_run.add_argument("--render-js", action="store_true")
+    profile_run.add_argument("--llm-judge", choices=("openai", "anthropic"), help="Optional paid relevance judge, after deterministic filters")
     return parser
 
 
@@ -78,14 +81,14 @@ def main(argv=None):
         path, profile = load_profile(args.name)
         print(json.dumps(run_fixture(path, profile, args.mode, args.max_companies), indent=2))
         return
-    if args.command == "profile-run":
+    if args.command in {"run-profile", "profile-run"}:
         path, profile = load_profile(args.name)
         config = load_campaign(path / "campaigns" / f"{args.mode}.yaml")
         config["_profile"] = profile
         if args.llm_judge:
             from .llm_judge import build_judge
             config["_llm_judge"] = build_judge(args.llm_judge)
-        result = run_all(config, max_companies=args.max_companies, render_js=args.render_js)
+        result = run_all(config, output=args.output_dir, max_companies=args.max_companies, render_js=args.render_js)
         print(json.dumps(result, indent=2, sort_keys=True))
         return
     if args.command == "draft":

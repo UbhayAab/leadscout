@@ -1,26 +1,34 @@
 name: uae-companies
-description: UAE prospect research template; replace or supplement the fictional seed with a public, permitted source.
+description: Live UAE startup prospect research from the public YC companies dataset.
 output_dir: output
 country: AE
 render_js: false
-user_agent: "Leadscout/0.1 (public B2B research; configure an identifying contact URL before production use)"
+user_agent: "Leadscout/0.1 (+https://github.com; public B2B research)"
 sources:
-  - type: seed_csv
-    name: fictional_template
-    path: uae-seed.csv
+  - type: yc_api
+    name: yc_public_company_directory
+    url: https://yc-oss.github.io/api/companies/all.json
+    country: AE
+    location_fields: [all_locations, regions]
+    location_any: [united arab emirates, uae, dubai, abu dhabi, sharjah]
+  - type: hn_hiring
+    name: public_hn_hiring_mentions_in_uae
+    location_any: [united arab emirates, uae, dubai, abu dhabi, sharjah]
+    country: AE
 limits:
   max_companies: 100
+  discovery_max_bytes: 16000000
   max_pages_per_site: 6
-  max_probes_per_domain: 3
+  max_probes_per_domain: 15
   timeout_seconds: 12
   rate_limit_seconds: 1.5
   smtp_timeout_seconds: 6
-  smtp_rate_limit_seconds: 2.5
+  smtp_rate_limit_seconds: 1.0
 enrich:
   provider: none
   services_file: services.md
 scoring:
-  row_mode: company
+  row_mode: person
   weights:
     website: 10
     public_contact: 15

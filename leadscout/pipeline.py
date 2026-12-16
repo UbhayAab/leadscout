@@ -17,6 +17,7 @@ from .jobsearch import infer_team_size
 
 FILES = {"discover": "companies.jsonl", "crawl": "pages.jsonl", "contacts": "contacts.jsonl",
          "people": "people.jsonl", "verify": "verified.jsonl", "enrich": "insights.jsonl"}
+EMAIL_STATUS_DISPLAY = {"rejected": "invalid"}
 
 
 def output_dir(config: dict, override: str | Path | None = None) -> Path:
@@ -31,6 +32,9 @@ def stage_discover(config, out, *, limit=None, fetcher=None):
         for company in rows:
             jobs = company.get("jobs", [])
             if not jobs:
+                if company.get("is_hiring"):
+                    filtered.append(company)
+                    continue
                 company["role_match_status"] = "unknown"
                 filtered.append(company)
                 continue
@@ -60,7 +64,21 @@ def stage_crawl(config, out, *, limit=None, fetcher=None, render_js=None):
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps(sorted(completed)), encoding="utf-8")
     rows = crawl_companies(companies, config, fetcher=fetcher, render_js=render_js, completed=completed, checkpoint=checkpoint)
-    return write_jsonl(path, rows, merge_key="page_id")
+    count = write_jsonl(path, rows, merge_key="page_id")
+    all_pages = read_jsonl(path)
+    jobs_by_company = {}
+    for page in all_pages:
+        for job in page.get("job_listings", []):
+            jobs_by_company.setdefault(page.get("company_id"), {}).setdefault((job.get("url"), job.get("title")), job)
+    company_path = out / FILES["discover"]
+    company_rows = read_jsonl(company_path)
+    for company in company_rows:
+        discovered = company.get("jobs", [])
+        known = {(job.get("url"), job.get("title")) for job in discovered}
+        discovered.extend(job for key, job in jobs_by_company.get(company.get("company_id"), {}).items() if key not in known)
+        company["jobs"] = discovered
+    write_jsonl(company_path, company_rows, merge_key="company_id")
+    return count
 
 
 def stage_contacts(config, out):
@@ -78,20 +96,53 @@ def stage_people(config, out):
 def stage_verify(config, out, *, checker=None):
     kwargs = {"checker": checker} if checker else {}
     contact_rows = [r for r in read_jsonl(out / FILES["contacts"]) if r.get("type") == "email"]
-    for person in read_jsonl(out / FILES["people"]):
+    people = read_jsonl(out / FILES["people"])
+    for person in people:
         for candidate in person.get("candidate_emails", []):
             contact_rows.append({"company_id": person.get("company_id"), "contact_id": stable_id(person.get("person_id"), candidate.get("email")),
-                "type": "email", "value": candidate.get("email", ""), "inferred": True, "origin": "person_pattern"})
+                "person_id": person.get("person_id"), "type": "email", "value": candidate.get("email", ""),
+                "inferred": candidate.get("inferred", True), "confidence": candidate.get("confidence", 0),
+                "pattern": candidate.get("pattern", ""), "origin": "person_pattern"})
     by_address = {}
     for contact in contact_rows:
         address = contact.get("value", "").lower()
-        if address not in by_address or (by_address[address].get("inferred") and not contact.get("inferred")):
+        if address in by_address:
+            prior = by_address[address]
+            for key in ("person_id", "confidence", "pattern", "origin"):
+                if contact.get(key) is not None and (prior.get(key) is None or key == "confidence" and contact.get(key, 0) > prior.get(key, 0)):
+                    prior[key] = contact[key]
+            if not contact.get("inferred"):
+                prior["inferred"] = False
+        else:
             by_address[address] = contact
     contact_rows = list(by_address.values())
+    # Spend the bounded SMTP probe budget on person-level candidates before shared inboxes.
+    contact_rows.sort(key=lambda row: (not bool(row.get("person_id")),
+        bool(row.get("inferred")), -float(row.get("confidence") or 0), row.get("value", "")))
     rows = verify_contacts(contact_rows, config, out / ".cache" / "verification.json", **kwargs)
-    inferred = {r["contact_id"] for r in contact_rows if r.get("inferred")}
+    contact_by_id = {r["contact_id"]: r for r in contact_rows}
     for row in rows:
-        row["inferred"] = row.get("contact_id") in inferred
+        if row.get("outcome") == "rejected":
+            row["outcome"] = "invalid"
+        source = contact_by_id.get(row.get("contact_id"), {})
+        row.update({key: source.get(key) for key in ("person_id", "confidence", "pattern", "origin") if source.get(key) is not None})
+        row["inferred"] = bool(source.get("inferred"))
+    by_person = {}
+    for row in rows:
+        if row.get("person_id"):
+            by_person.setdefault(row["person_id"], []).append(row)
+    status_rank = {"deliverable": 0, "catch_all": 1, "unknown": 2, "rejected": 3, "invalid": 3}
+    for person in people:
+        choices = sorted(by_person.get(person.get("person_id"), []), key=lambda row: (
+            status_rank.get(row.get("outcome"), 4), -float(row.get("confidence") or 0),
+            row.get("inferred", True), row.get("address", "")))
+        best = choices[0] if choices else None
+        person["best_email"] = best.get("address", "") if best else ""
+        person["email_status"] = EMAIL_STATUS_DISPLAY.get(best.get("outcome"), best.get("outcome", "unknown")) if best else "unknown"
+        person["email_confidence"] = float(best.get("confidence") or 0) if best else 0
+        person["email_inferred"] = bool(best.get("inferred")) if best else False
+        person["email_pattern"] = best.get("pattern", "") if best else ""
+    write_jsonl(out / FILES["people"], people, merge_key="person_id")
     return write_jsonl(out / FILES["verify"], rows, merge_key="verification_id")
 
 
@@ -163,11 +214,9 @@ def score_rows(config, out):
             else:
                 emails = [c for c in matching_contacts if c.get("type") == "email"]
             candidate = (person.get("candidate_emails", []) or [None])[0] if person else None
-            candidate_id = stable_id(person.get("person_id"), candidate.get("email")) if candidate else None
+            selected_email = ((person or {}).get("best_email") or (emails[0].get("value", "") if emails else "")
+                              or (candidate.get("email", "") if candidate else ""))
             best_verification = next((verify_by_id.get(c.get("contact_id")) for c in emails if verify_by_id.get(c.get("contact_id"))), None)
-            selected_email = emails[0].get("value", "") if emails else (candidate.get("email", "") if candidate else "")
-            if not best_verification and candidate_id:
-                best_verification = verify_by_id.get(candidate_id)
             if not best_verification and selected_email:
                 best_verification = verify_by_address.get(selected_email.lower())
             score, reasons = score_lead(company, person, matching_contacts, best_verification, insight_by_id.get(company["company_id"]), weights)
@@ -176,8 +225,11 @@ def score_rows(config, out):
                 "website": company.get("website"), "country": company.get("country", ""), "sector": company.get("sector", ""),
                 "source_url": company.get("source_url", ""),
                 "person": person.get("name", "") if person else "", "title": person.get("title", "") if person else "",
-                "email": selected_email, "email_inferred": bool(not emails and candidate),
-                "email_status": best_verification.get("outcome", "unknown") if best_verification else ("unverified_pattern" if candidate else "unknown"),
+                "email": selected_email, "email_inferred": bool(not emails and person and person.get("email_inferred")),
+                "email_status": (EMAIL_STATUS_DISPLAY.get(best_verification.get("outcome"), best_verification.get("outcome", "unknown"))
+                                 if best_verification else (person.get("email_status", "unknown") if person else "unknown")),
+                "email_confidence": person.get("email_confidence", candidate.get("confidence", 0) if candidate else 0) if person else 0,
+                "email_pattern": person.get("email_pattern", candidate.get("pattern", "") if candidate else "") if person else "",
                 "contact_count": len(matching_contacts), "pain_points": "; ".join(insight_by_id.get(company["company_id"], {}).get("likely_pain_points", [])),
                 "score": score, "score_reasons": ";".join(reasons), "source": company.get("source", "")})
     return rows
@@ -193,7 +245,7 @@ def stage_export(config, out):
     rows = read_jsonl(out / "scored.jsonl")
     path = out / "leads.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["company_id", "company", "domain", "website", "country", "sector", "person", "title", "email", "email_inferred", "email_status", "contact_count", "pain_points", "score", "score_reasons", "source", "source_url"]
+    fields = ["company_id", "company", "domain", "website", "country", "sector", "person", "title", "email", "email_inferred", "email_status", "email_confidence", "email_pattern", "contact_count", "pain_points", "score", "score_reasons", "source", "source_url"]
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
@@ -210,6 +262,8 @@ def run_all(config, *, output: str | Path | None = None, max_companies: int | No
     counts = {}
     counts["companies"] = stage_discover(config, out, limit=config["limits"]["max_companies"], fetcher=fetcher)
     counts["pages"] = stage_crawl(config, out, limit=config["limits"]["max_companies"], fetcher=fetcher, render_js=render_js)
+    if config.get("campaign_type") == "job":
+        counts["roles"] = sum(len(company.get("jobs", [])) for company in read_jsonl(out / FILES["discover"]))
     counts["contacts"] = stage_contacts(config, out)
     counts["people"] = stage_people(config, out)
     counts["verified"] = stage_verify(config, out, checker=checker)

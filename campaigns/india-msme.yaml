@@ -1,27 +1,31 @@
 name: india-msme
-description: India MSME prospect research template; import a public company list and verify MSME status from an authoritative source.
+description: Live India startup research from the public YC companies dataset. This does not certify MSME status.
 output_dir: output
 country: IN
 target: MSME candidate
 render_js: false
-user_agent: "Leadscout/0.1 (public B2B research; configure an identifying contact URL before production use)"
+user_agent: "Leadscout/0.1 (+https://github.com; public B2B research)"
 sources:
-  - type: seed_csv
-    name: fictional_template
-    path: india-msme-seed.csv
+  - type: yc_api
+    name: yc_public_company_directory
+    url: https://yc-oss.github.io/api/tags/india.json
+    country: IN
+    location_fields: [all_locations, regions, tags]
+    location_any: [india]
 limits:
   max_companies: 100
+  discovery_max_bytes: 2000000
   max_pages_per_site: 6
-  max_probes_per_domain: 3
+  max_probes_per_domain: 15
   timeout_seconds: 12
   rate_limit_seconds: 1.5
   smtp_timeout_seconds: 6
-  smtp_rate_limit_seconds: 2.5
+  smtp_rate_limit_seconds: 1.0
 enrich:
   provider: none
   services_file: services.md
 scoring:
-  row_mode: company
+  row_mode: person
   weights:
     website: 10
     public_contact: 15

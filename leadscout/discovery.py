@@ -109,11 +109,13 @@ def _domain_from_links(html: str, base: str) -> str:
 
 def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher | None = None) -> list[dict]:
     fetcher = fetcher or PoliteFetcher(user_agent=config.get("user_agent", "Leadscout/0.1 public B2B research"),
-        timeout=config["limits"].get("timeout_seconds", 15), delay=config["limits"].get("rate_limit_seconds", 1.0))
+        timeout=config["limits"].get("timeout_seconds", 15), delay=config["limits"].get("rate_limit_seconds", 1.0),
+        max_bytes=config["limits"].get("discovery_max_bytes", 2_000_000))
     cap = limit if limit is not None else int(config["limits"]["max_companies"])
     output: dict[str, dict] = {}
     sources = config.get("sources", [])
     for source in sources:
+        prior_keys = set(output)
         kind = source.get("type", "")
         name = source.get("name", kind)
         try:
@@ -145,16 +147,46 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
                             item = company_row(record["name"], website, kind, res.url, batch=record.get("batch"), location=record.get("location"))
                             if item:
                                 output.setdefault(item["domain"], item)
+            elif kind == "yc_api":
+                url = source.get("url", "https://yc-oss.github.io/api/companies/all.json")
+                payload = json.loads(fetcher.get(url).text)
+                records = payload if isinstance(payload, list) else payload.get("companies", [])
+                location_any = [str(value).casefold() for value in source.get("location_any", [])]
+                location_fields = source.get("location_fields", ["all_locations", "regions"])
+                for record in records:
+                    if not isinstance(record, dict):
+                        continue
+                    location_text = " ".join(str(record.get(field) or "") for field in location_fields).casefold()
+                    if location_any and not any(term in location_text for term in location_any):
+                        continue
+                    website = record.get("website")
+                    if not record.get("name") or not website:
+                        continue
+                    item = company_row(record["name"], website, kind, record.get("url") or url,
+                        batch=record.get("batch"), location=record.get("all_locations") or "",
+                        directory_url=record.get("url") or "", is_hiring=bool(record.get("isHiring")))
+                    if source.get("hiring_only") and not item.get("is_hiring"):
+                        continue
+                    if item:
+                        item["country"] = source.get("country", "")
+                        output.setdefault(item["domain"], item)
             elif kind == "hn_hiring":
                 url = source.get("url", "https://hn.algolia.com/api/v1/search_by_date?tags=ask_hn&query=%22Who%20is%20hiring%3F%22&hitsPerPage=100")
                 payload = json.loads(fetcher.get(url).text)
                 for hit in payload.get("hits", []):
                     text = BeautifulSoup(hit.get("comment_text") or "", "html.parser").get_text(" ", strip=True)
+                    location_any = [str(value).casefold() for value in source.get("location_any", [])]
+                    if location_any and not any(term in text.casefold() for term in location_any):
+                        continue
                     for domain in set(re.findall(r"(?<![\w@])(?:https?://)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(?:/[^\s<]*)?", text, re.I)):
-                        role = re.search(r"(?i)\b(software engineer|product manager|product lead|designer|data scientist|sales manager|account executive|engineering manager|founder|marketing manager)\b", text)
+                        if any(domain.casefold().endswith(host) for host in
+                               ("ycombinator.com", "news.ycombinator.com", "linkedin.com", "github.com", "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com", "recruitee.com")):
+                            continue
+                        role = re.search(r"(?i)\b(software engineer|product manager|product lead|product designer|designer|data scientist|data analyst|sales manager|account executive|engineering manager|founder|marketing manager|software developer|frontend engineer|backend engineer|full stack engineer|intern|recruiter|customer success manager)\b", text)
                         item = company_row(domain.split(".")[0].replace("-", " ").title(), domain, kind, hit.get("url") or url,
                             jobs=[{"title": role.group(1) if role else "", "description": text,
-                                   "location": "Remote" if re.search(r"(?i)\bremote\b", text) else "", "source": kind}])
+                                   "location": "Remote" if re.search(r"(?i)\bremote\b", text) else "", "source": kind}],
+                            country=source.get("country", ""))
                         if item:
                             output.setdefault(item["domain"], item)
             elif kind == "ats":
@@ -254,6 +286,11 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
         except Exception as exc:
             output.setdefault(f"source-error-{stable_id(name)}", {"company_id": stable_id(name), "name": name,
                 "domain": "", "website": "", "source": kind, "source_error": type(exc).__name__})
+        source_cap = source.get("max_companies")
+        if source_cap is not None:
+            added = [key for key in output if key not in prior_keys]
+            for key in added[max(0, int(source_cap)):]:
+                del output[key]
         if len(output) >= cap:
             break
     rows = list(output.values())

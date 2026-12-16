@@ -5,6 +5,24 @@ profile has isolated personal data, campaign settings, templates, and a local
 SQLite outreach ledger. Company research remains based on public, permitted
 sources, with CSV import for sources that require a human export.
 
+## First run
+
+The live examples use public sources and write collected company, person, and
+email data outside the source tree. Install once, then run job and sales funnels:
+
+```sh
+python -m pip install -e .
+leadscout run-profile example --mode job --max-companies 10 --output-dir ../leadscout-build/live3/job
+leadscout run campaigns/uae-companies.yaml --max-companies 10 --output-dir ../leadscout-build/live3/uae
+leadscout run campaigns/india-msme.yaml --max-companies 10 --output-dir ../leadscout-build/live3/india
+```
+
+The example job profile is broad. Edit a private profile's role, location,
+remote-work, and keyword preferences to narrow its results. The sales campaigns
+discover India and UAE based YC companies dynamically; no company or people
+rows are bundled. The India campaign finds startup prospects; it does not prove
+that a company is officially registered as an MSME.
+
 ## Job seekers
 
 Create a private profile, add your resume and preferences, then collect leads
@@ -34,7 +52,7 @@ attribution; review its current API terms before use. [Jobicy API fair use](http
 [Remote OK API notes](https://www.remoteok.com/faq).
 
 An optional relevance judge can run after deterministic profile filters with
-`leadscout profile-run alex --mode job --llm-judge openai` or `anthropic`. Install
+`leadscout run-profile alex --mode job --llm-judge openai` or `anthropic`. Install
 the matching optional dependency and set `LEADSCOUT_LLM_JUDGE_MODEL` plus the
 provider's normal API key environment variable. Only job details and role
 preferences are sent; profile contact information, resume path, signature, and
@@ -88,11 +106,12 @@ python -m pip install -e '.[test]'
 leadscout run campaigns/uae-companies.yaml --max-companies 10
 ```
 
-The checked-in campaign CSVs contain fictional template rows using reserved
-example domains. Replace them with your public, permitted company seed CSV, or
-pass `--seed-csv path/to/your-import.csv`. A seed CSV needs `name` and one of
-`domain`, `website`, or `url`; optional columns such as `country` and `sector`
-are carried through. Outputs go into the campaign's ignored `output/` folder.
+Both checked-in company campaigns use the public YC companies JSON API and
+filter its location metadata at runtime. You can add a public, permitted company
+seed CSV with `--seed-csv path/to/your-import.csv`. A seed CSV needs `name` and
+one of `domain`, `website`, or `url`; optional columns such as `country` and
+`sector` are carried through. Outputs go into the campaign's ignored `output/`
+folder unless `--output-dir` is supplied.
 
 ## Stages
 
@@ -102,11 +121,11 @@ JSONL, and merges by stable record ID so reruns are resumable and idempotent.
 
 | Command | Output | Work |
 | --- | --- | --- |
-| `discover` | `companies.jsonl` | Reads seed/search CSV imports, the public YC directory, public Hacker News hiring posts, configured public ATS boards, funding RSS feeds, CSS-configured public directories, or explicitly supplied logged-out public profile pages. |
-| `crawl` | `pages.jsonl` | Fetches the homepage and linked about, contact, team, services, and careers pages. Checks `robots.txt`, uses a configurable user agent, host delay, response-size cap, and timeout. Playwright rendering is opt-in with `--render-js` and the `render` extra. |
+| `discover` | `companies.jsonl` | Reads seed/search CSV imports, the public YC directory or its published JSON API, public Hacker News hiring posts, configured public ATS boards, funding RSS feeds, CSS-configured public directories, or explicitly supplied logged-out public profile pages. |
+| `crawl` | `pages.jsonl` | Fetches the homepage and linked about, contact, team, founder, leadership, press, services, and careers pages. Checks `robots.txt`, uses a configurable user agent, host delay, response-size cap, and timeout. Extracts public schema.org JobPosting records. Playwright rendering is opt-in with `--render-js` and the `render` extra. |
 | `contacts` | `contacts.jsonl` | Extracts email addresses, obfuscated email text, phones, WhatsApp links, social links, and role inbox labels with source URLs. |
-| `people` | `people.jsonl` | Finds public names and titles in team/about content and emits email-pattern candidates only when a same-domain address supplies a pattern. Inferred addresses remain explicitly unverified. |
-| `verify` | `verified.jsonl` | Looks up MX, then probes SMTP recipient acceptance and a random local part for catch-all detection. Results are `deliverable`, `catch_all`, `rejected`, or `unknown`, with DNS/SMTP evidence and a per-domain cache. |
+| `people` | `people.jsonl` | Finds public names and titles from team/about/profile cards and schema.org Person records. Maps public person emails, learns first/last-name patterns from same-company addresses, and records confidence for each candidate. Inferred addresses remain unverified until SMTP probing. |
+| `verify` | `verified.jsonl` | Looks up MX, then probes SMTP recipient acceptance and a random local part for catch-all detection. Results are `deliverable`, `catch_all`, `invalid`, or `unknown`, with DNS/SMTP evidence and a per-domain cache. |
 | `enrich` | `insights.jsonl` | Matches deterministic keywords by default. Optional OpenAI or Anthropic summaries use user-supplied page text and `services.md`; API keys are read only from environment variables. |
 | `score` | terminal JSON | Calculates configurable points from website, contact, verification, person, insight, and target-match evidence. |
 | `export` | `leads.csv` | Exports one row per company by default. Set `scoring.row_mode: person` for person rows. |
@@ -134,12 +153,13 @@ skip it and use a CSV export where allowed.
 ### Campaign examples
 
 - [`campaigns/uae-companies.yaml`](campaigns/uae-companies.yaml) is for UAE
-  company prospect research. Replace the fictional seed rows with a public
-  company list, then validate region, sector, and contact-use requirements.
+  company prospect research. It discovers UAE companies from public YC data and
+  writes person-level export rows with the best sourced or inferred email.
 - [`campaigns/india-msme.yaml`](campaigns/india-msme.yaml) is for India MSME
-  prospect research. A company name or website does not establish MSME status;
-  import and retain an authoritative classification source before scoring it as
-  a confirmed MSME.
+  prospect research. It discovers India startups from the public YC data. A
+  company name or website does not establish MSME status; an authoritative
+  classification source is required before scoring a company as a confirmed
+  MSME.
 
 The sample service description is in [`campaigns/services.md`](campaigns/services.md).
 The prompt template is in [`prompts/company_insights.md`](prompts/company_insights.md).

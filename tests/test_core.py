@@ -130,6 +130,17 @@ def test_seed_csv_obeys_company_cap(tmp_path):
     assert len(discover(config, limit=2, fetcher=FakeFetcher())) == 2
 
 
+def test_source_company_cap_leaves_room_for_later_sources(tmp_path):
+    (tmp_path / "seed.csv").write_text("name,domain\nA,a.example\nB,b.example\nC,c.example\n", encoding="utf-8")
+    config = sample_config(tmp_path, [
+        {"type": "seed_csv", "path": "seed.csv", "max_companies": 2},
+        {"type": "seed_csv", "path": "seed.csv"},
+    ])
+    rows = discover(config, fetcher=FakeFetcher())
+    assert len(rows) == 3
+    assert {row["domain"] for row in rows} == {"a.example", "b.example", "c.example"}
+
+
 def test_search_results_csv_import(tmp_path):
     (tmp_path / "search.csv").write_text("company,url\nExample,https://example.com\n", encoding="utf-8")
     config = sample_config(tmp_path, [{"type": "search_csv", "path": "search.csv"}])
@@ -143,12 +154,31 @@ def test_yc_directory_public_json_payload():
     assert rows[0]["domain"] == "example.com" and rows[0]["source"] == "yc_directory"
 
 
-def test_hn_hiring_public_import():
-    body = json.dumps({"hits": [{"comment_text": "Example https://example.com/about", "url": "https://news.ycombinator.com/item?id=1"}]})
-    url = "https://example.com/hn"
-    config = {"name": "sample", "limits": {"max_companies": 10}, "sources": [{"type": "hn_hiring", "url": url}]}
+def test_yc_api_filters_public_location_metadata():
+    url = "https://directory.example/companies.json"
+    body = json.dumps([
+        {"name": "Example India", "website": "https://india.example", "url": "https://yc.example/i",
+         "all_locations": "Bengaluru, India", "regions": ["India"]},
+        {"name": "Example Global", "website": "https://global.example", "all_locations": "San Francisco, United States"},
+    ])
+    config = {"name": "sample", "limits": {"max_companies": 10}, "sources": [{
+        "type": "yc_api", "url": url, "country": "IN", "location_any": ["india"]}]}
     rows = discover(config, fetcher=FakeFetcher({url: body}))
-    assert any(row["domain"] == "example.com" for row in rows)
+    assert [row["domain"] for row in rows] == ["india.example"]
+    assert rows[0]["country"] == "IN" and rows[0]["source"] == "yc_api"
+
+
+def test_hn_hiring_public_import():
+    body = json.dumps({"hits": [
+        {"comment_text": "Example https://example.com/about hiring in Dubai", "url": "https://news.ycombinator.com/item?id=1"},
+        {"comment_text": "Other https://other.example/jobs hiring in London", "url": "https://news.ycombinator.com/item?id=2"},
+    ]})
+    url = "https://example.com/hn"
+    config = {"name": "sample", "limits": {"max_companies": 10}, "sources": [{
+        "type": "hn_hiring", "url": url, "location_any": ["dubai"], "country": "AE"}]}
+    rows = discover(config, fetcher=FakeFetcher({url: body}))
+    assert [row["domain"] for row in rows] == ["example.com"]
+    assert rows[0]["country"] == "AE"
 
 
 def test_public_ats_adapter_reads_configured_board():
@@ -237,6 +267,35 @@ def test_crawl_records_detected_ats_platforms():
     assert pages[0]["ats_detected"] == ["ashby"]
 
 
+def test_crawl_extracts_schema_person_and_jobposting():
+    html = '''<html><body><h2>Meet Morgan Example, Founder</h2><script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[
+      {"@type":"Person","name":"Morgan Example","jobTitle":"Founder","email":"morgan@example.com"},
+      {"@type":"JobPosting","title":"Product Engineer","description":"Build reliable products",
+       "jobLocation":{"address":{"addressLocality":"Remote"}},"url":"https://example.com/jobs/1"}]}
+    </script></body></html>'''
+    company = company_row("Example", "example.com", "fixture")
+    config = {"limits": {"max_pages_per_site": 1, "timeout_seconds": 2, "rate_limit_seconds": 0}}
+    page = crawl_companies([company], config, fetcher=FakeFetcher({"default": html}))[0]
+    assert page["schema_people"][0]["name"] == "Morgan Example"
+    assert page["job_listings"][0]["title"] == "Product Engineer"
+    assert page["job_listings"][0]["location"] == "Remote"
+
+
+def test_crawl_reads_public_yc_profile_for_founders():
+    company = company_row("Example", "example.com", "yc_api")
+    company["directory_url"] = "https://www.ycombinator.com/companies/example"
+    profile = '<html><body><h2>Leadership</h2><p>Jordan Example, Founder</p></body></html>'
+    fetcher = FakeFetcher({"https://www.ycombinator.com/companies/example": profile, "default": "<html><body>Home</body></html>"})
+    config = {"limits": {"max_pages_per_site": 2, "timeout_seconds": 2, "rate_limit_seconds": 0}}
+    pages = crawl_companies([company], config, fetcher=fetcher)
+    founder_page = next(page for page in pages if page["source"] == "yc_public_profile")
+    people = find_people(pages)
+    assert founder_page["kind"] == "founder"
+    assert any(person["name"] == "Jordan Example" for person in people)
+    assert "https://www.ycombinator.com/companies/example" in fetcher.calls
+
+
 def test_crawl_extracts_structured_addresses():
     phone_link = "tel:+" + "1" + "202" + "555" + "0123"
     html = '<address>1 Example Road, Sample City</address><a href="' + phone_link + '">Call</a>'
@@ -311,6 +370,21 @@ def test_people_finds_public_founder_title_from_card():
     assert people[0]["title"].lower() == "founder"
 
 
+def test_people_public_email_and_learned_pattern_have_confidence():
+    page = {"company_id": "c", "domain": "example.com", "kind": "team", "url": "https://example.com/team",
+        "text": "Morgan Example Founder morgan.example@example.com",
+        "people_blocks": ["Morgan Example Founder morgan.example@example.com"]}
+    person = find_people([page])[0]
+    assert person["known_emails"] == ["morgan.example@example.com"]
+    assert person["candidate_emails"][0]["inferred"] is False
+    assert person["candidate_emails"][0]["confidence"] == 0.99
+    assert person["candidate_emails"][0]["pattern"] == "first.last"
+    guessed = infer_email("Jordan Person", ["morgan.example@example.com"], pattern_hint="first.last")
+    assert guessed[0]["email"] == "jordan.person@example.com"
+    assert guessed[0]["confidence"] == 0.84
+    assert infer_email("Casey Example", [], default_domain="example.com")[0]["email"] == "casey.example@example.com"
+
+
 def test_people_ignores_non_people_page():
     assert find_people([{"company_id": "c", "kind": "contact", "text": "Alex Example Founder"}]) == []
 
@@ -368,7 +442,7 @@ def test_verify_address_stops_after_rcpt_and_quit():
     assert [entry[0] for entry in instances[1].commands] == ["connect", "ehlo", "mail", "rcpt", "quit"]
 
 
-@pytest.mark.parametrize(("rcpts", "expected"), [([250, 250], "catch_all"), ([550], "rejected"), ([250, 550], "deliverable")])
+@pytest.mark.parametrize(("rcpts", "expected"), [([250, 250], "catch_all"), ([550], "invalid"), ([250, 550], "deliverable")])
 def test_verify_outcome_mapping(rcpts, expected):
     class Record:
         preference = 1
@@ -411,6 +485,46 @@ def test_verify_contacts_domain_cache_and_cap(tmp_path):
     assert first[1]["evidence"] == ["campaign_probe_cap"]
     second = verify_contacts(items[:1], config, cache, checker=checker)
     assert len(calls) == 1 and second[0]["outcome"] == "unknown"
+
+
+def test_verify_prioritizes_person_email_over_company_inbox(tmp_path):
+    config = sample_config(tmp_path)
+    out = Path(config["output_dir"])
+    out.mkdir(parents=True)
+    write_jsonl(out / "contacts.jsonl", [{"company_id": "c", "contact_id": "role", "type": "email",
+        "value": "info@example.com", "role_inbox": True}])
+    write_jsonl(out / "people.jsonl", [{"person_id": "p", "company_id": "c", "name": "Morgan Example",
+        "candidate_emails": [{"email": "morgan.example@example.com", "inferred": True,
+            "pattern": "first.last", "confidence": 0.76}]}])
+    checked = []
+    def checker(address, **kwargs):
+        checked.append(address)
+        return {"address": address, "domain": "example.com", "outcome": "catch_all", "evidence": ["fixture"]}
+    stage_verify(config, out, checker=checker)
+    assert checked == ["morgan.example@example.com"]
+    assert read_jsonl(out / "people.jsonl")[0]["email_status"] == "catch_all"
+    assert read_jsonl(out / "verified.jsonl")[0]["person_id"] == "p"
+
+
+def test_rejected_person_email_exports_as_invalid_with_confidence(tmp_path):
+    config = sample_config(tmp_path)
+    config["scoring"] = {"row_mode": "person"}
+    out = Path(config["output_dir"])
+    out.mkdir(parents=True)
+    email = "morgan.example" + chr(64) + "example.com"
+    write_jsonl(out / "companies.jsonl", [{"company_id": "c", "name": "Example", "domain": "example.com", "website": "https://example.com"}])
+    write_jsonl(out / "contacts.jsonl", [])
+    write_jsonl(out / "people.jsonl", [{"person_id": "p", "company_id": "c", "name": "Morgan Example", "title": "Founder",
+        "candidate_emails": [{"email": email, "inferred": True, "pattern": "first.last", "confidence": 0.76}]}])
+    def checker(address, **kwargs): return {"address": address, "domain": "example.com", "outcome": "rejected", "evidence": ["fixture"]}
+    stage_verify(config, out, checker=checker)
+    person = read_jsonl(out / "people.jsonl")[0]
+    assert person["best_email"] == email and person["email_status"] == "invalid"
+    stage_export(config, out)
+    with (out / "leads.csv").open(encoding="utf-8", newline="") as stream:
+        row = next(csv.DictReader(stream))
+    assert row["email"] == email and row["email_status"] == "invalid"
+    assert row["email_confidence"] == "0.76" and row["email_pattern"] == "first.last"
 
 
 def test_keyword_insights_match_and_keep_method():

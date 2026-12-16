@@ -85,7 +85,7 @@ def verify_address(address: str, *, resolver=None, smtp_factory=smtplib.SMTP, ti
         result["evidence"].append(f"candidate_rcpt:{candidate_code}")
         result["smtp_reply"] = candidate_text
         if candidate_code is None or candidate_code >= 400:
-            result["outcome"] = "rejected" if candidate_code and candidate_code >= 500 else "unknown"
+            result["outcome"] = "invalid" if candidate_code and candidate_code >= 500 else "unknown"
             return result
         _global_pace(delay)
         random_local = random_local or "ls-" + stable_id(address, time.time_ns())

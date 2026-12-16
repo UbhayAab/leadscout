@@ -2,21 +2,31 @@ name: fictional-example-job-search
 campaign_type: job
 output_dir: ../data/job
 sources:
-  - type: seed_csv
-    path: ../data/jobs.csv
-    name: fictional_example_import
+  - type: hn_hiring
   - type: ats
     boards: []
-  - type: hn_hiring
-  - type: yc_directory
+  - type: yc_api
+    name: public_yc_companies_currently_hiring
+    url: https://yc-oss.github.io/api/companies/hiring.json
+    hiring_only: true
+    max_companies: 1
+  - type: yc_api
+    name: public_yc_company_directory
+    url: https://yc-oss.github.io/api/companies/all.json
+    max_companies: 4
   - type: remoteok
   - type: weworkremotely
+    max_companies: 5
   - type: jobicy
   - type: funding_rss
     urls: []
 limits:
   max_companies: 100
+  discovery_max_bytes: 16000000
   max_pages_per_site: 10
   rate_limit_seconds: 1
+  max_probes_per_domain: 3
+  smtp_timeout_seconds: 4
+  smtp_rate_limit_seconds: 0.5
 scoring:
   row_mode: person
