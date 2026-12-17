@@ -15,7 +15,8 @@ sources:
 limits:
   max_companies: 100
   discovery_max_bytes: 2000000
-  max_pages_per_site: 6
+  discovery_pool_size: 40
+  max_pages_per_site: 3
   max_probes_per_domain: 15
   timeout_seconds: 12
   rate_limit_seconds: 1.5

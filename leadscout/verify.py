@@ -57,7 +57,7 @@ def _global_pace(delay: float):
 
 
 def verify_address(address: str, *, resolver=None, smtp_factory=smtplib.SMTP, timeout=8, delay=1.0,
-                   random_local: str | None = None) -> dict:
+                   random_local: str | None = None, greylist_retry_seconds: float = 8.0) -> dict:
     parts = classify_address(address)
     domain = address.rsplit("@", 1)[-1].lower()
     result = {"address": address.lower(), "domain": domain, "outcome": "unknown", "mx": [],
@@ -84,23 +84,44 @@ def verify_address(address: str, *, resolver=None, smtp_factory=smtplib.SMTP, ti
         candidate_code, candidate_text = _probe_once(host, address, timeout=timeout, smtp_factory=smtp_factory)
         result["evidence"].append(f"candidate_rcpt:{candidate_code}")
         result["smtp_reply"] = candidate_text
+        if candidate_code in {421, 450, 451, 452}:
+            result["evidence"].append(f"greylist_retry_wait_seconds:{greylist_retry_seconds:g}")
+            time.sleep(max(0.0, greylist_retry_seconds))
+            _global_pace(delay)
+            candidate_code, candidate_text = _probe_once(host, address, timeout=timeout, smtp_factory=smtp_factory)
+            result["evidence"].append(f"greylist_retry_rcpt:{candidate_code}")
+            result["smtp_reply"] = candidate_text
+            result["greylist_retried"] = True
         if candidate_code is None or candidate_code >= 400:
             result["outcome"] = "invalid" if candidate_code and candidate_code >= 500 else "unknown"
+            if candidate_code in {421, 450, 451, 452}:
+                result["unknown_reason"] = "greylist_after_retry"
             return result
         _global_pace(delay)
         random_local = random_local or "ls-" + stable_id(address, time.time_ns())
         random_code, random_text = _probe_once(host, f"{random_local}@{domain}", timeout=timeout, smtp_factory=smtp_factory)
         result["evidence"].append(f"catchall_rcpt:{random_code}")
         result["catchall_reply"] = random_text
+        if random_code in {421, 450, 451, 452}:
+            result["evidence"].append(f"catchall_greylist_retry_wait_seconds:{greylist_retry_seconds:g}")
+            time.sleep(max(0.0, greylist_retry_seconds))
+            _global_pace(delay)
+            random_code, random_text = _probe_once(host, f"{random_local}@{domain}", timeout=timeout, smtp_factory=smtp_factory)
+            result["evidence"].append(f"catchall_greylist_retry_rcpt:{random_code}")
+            result["catchall_reply"] = random_text
+            result["greylist_retried"] = True
         if random_code and 200 <= random_code < 300:
             result["outcome"] = "catch_all"
         elif 200 <= candidate_code < 300 and random_code and random_code >= 500:
             result["outcome"] = "deliverable"
         else:
             result["outcome"] = "unknown"
+            if random_code in {421, 450, 451, 452}:
+                result["unknown_reason"] = "greylist_after_retry"
     except (OSError, TimeoutError, smtplib.SMTPException) as exc:
         result["outcome"] = "unknown"
         result["evidence"].append("smtp_probe_failed:" + type(exc).__name__)
+        result["unknown_reason"] = "smtp_timeout" if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.casefold() else "smtp_blocked"
     return result
 
 
@@ -129,7 +150,30 @@ def verify_contacts(contacts: list[dict], config: dict, cache_path: Path, *, che
             result = {"address": address, "domain": domain, "outcome": "unknown", "evidence": ["campaign_probe_cap"], **flags}
         else:
             domain_counts[domain] = domain_counts.get(domain, 0) + 1
-            result = checker(address, timeout=limits.get("smtp_timeout_seconds", 8), delay=limits.get("smtp_rate_limit_seconds", 2.0))
+            result = checker(address, timeout=limits.get("smtp_timeout_seconds", 8), delay=limits.get("smtp_rate_limit_seconds", 2.0),
+                             greylist_retry_seconds=limits.get("greylist_retry_seconds", 8.0))
+        if result.get("outcome") == "unknown":
+            evidence = " ".join(result.get("evidence", []))
+            prior_reason = result.get("unknown_reason")
+            if "campaign_probe_cap" in evidence:
+                result["unknown_reason"] = "probe_cap"
+            elif "mx_lookup_failed:Timeout" in evidence or "mx_lookup_failed:LifetimeTimeout" in evidence:
+                result["unknown_reason"] = "mx_timeout"
+            elif "mx_lookup_failed:" in evidence:
+                result["unknown_reason"] = "mx_lookup_failed"
+            elif "greylist" in evidence.casefold():
+                result["unknown_reason"] = "greylist_after_retry"
+            elif "smtp_probe_failed:TimeoutError" in evidence:
+                result["unknown_reason"] = "smtp_timeout"
+            elif "smtp_probe_failed" in evidence:
+                result["unknown_reason"] = "smtp_blocked"
+            elif any(token in evidence for token in ("candidate_rcpt:4", "catchall_rcpt:4")):
+                result["unknown_reason"] = "smtp_temporary_failure"
+            elif prior_reason not in {"", "smtp_unclassified", "verification_unclassified"}:
+                result["unknown_reason"] = prior_reason
+            else:
+                result["unknown_reason"] = "smtp_unclassified"
+        if domain_cache.get(address) != result:
             domain_cache[address] = result
             domain_cache_path.write_text(json.dumps(domain_cache, sort_keys=True, indent=2), encoding="utf-8")
         results.append({"verification_id": stable_id(address), "company_id": contact.get("company_id"),

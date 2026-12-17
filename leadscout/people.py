@@ -12,6 +12,20 @@ TITLE_RE = re.compile(r"(?i)\b(Chief Executive Officer|CEO|Founder|Co-Founder|Co
 NAME_RE = re.compile(r"\b[A-Z][a-z]{1,30}(?:[-'][A-Z][a-z]{1,30})?(?:\s+[A-Z][a-z]{1,30}(?:[-'][A-Z][a-z]{1,30})?){1,3}\b")
 PERSON_PAGES = {"about", "team", "people", "leadership", "founder", "executive", "management", "board", "press", "homepage"}
 EMAIL_PATTERNS = ("first.last", "firstlast", "flast", "firstl", "first")
+ROLE_WORDS = {"active", "founder", "founders", "cofounder", "cofounders", "entrepreneur", "entrepreneurs",
+    "tech", "technology", "team", "member", "members", "leadership", "people", "person", "profile",
+    "about", "contact", "careers", "career", "jobs", "job", "home", "homepage", "menu", "navigation",
+    "linkedin", "twitter", "instagram", "facebook", "read", "more", "learn", "view", "all", "our", "meet",
+    "executive", "executives", "ceo", "cto", "cfo", "coo", "director", "directors", "manager", "managers",
+    "president", "owner", "owners", "recruiter", "recruiters", "hiring", "talent", "acquisition", "partner",
+    "partners", "engineering", "product", "marketing", "human", "resources", "hr", "staff", "company", "team",
+    "co-founder", "head", "of",
+    "former", "watch", "video", "batch", "activist", "hedge", "fund", "play", "episode", "news", "article",
+    "co", "dr", "doctor", "mr", "mrs", "ms", "prof", "professor", "sir", "madam", "found", "raised",
+    "engineer", "engineers", "engineering", "berkeley", "university", "college", "school", "graduate", "student",
+    "hands", "ex", "curriculum", "advisor", "advisory", "academy", "te", "kaagaz",
+    "chief", "officer", "strategy", "collective", "built", "robotics", "llc", "inc", "limited", "corporation"}
+CHROME_PHRASES = re.compile(r"(?i)\b(?:active\s+founders?|tech\s+entrepreneurs?|founder\s+tech\s+entrepreneurs?|meet\s+the\s+team|our\s+team|leadership\s+team)\b")
 
 
 def _known_emails(contacts: list[dict], company_id: str) -> list[str]:
@@ -21,6 +35,58 @@ def _known_emails(contacts: list[dict], company_id: str) -> list[str]:
 
 def _tokens(name: str) -> list[str]:
     return [t.casefold() for t in re.findall(r"[A-Za-z]+", name)]
+
+
+def clean_person_name(value: str) -> str:
+    """Remove role labels and common page chrome before requiring a plausible full name."""
+    name = CHROME_PHRASES.sub(" ", str(value or ""))
+    tokens = re.findall(r"[A-Za-z][A-Za-z'-]*", name)
+    # Strip navigation and role words at the edges and reject them anywhere else.
+    while tokens and tokens[0].casefold().strip("'-") in ROLE_WORDS:
+        tokens.pop(0)
+    while tokens and tokens[-1].casefold().strip("'-") in ROLE_WORDS:
+        tokens.pop()
+    if len(tokens) >= 3 and tokens[0].casefold().strip("'-") == tokens[-1].casefold().strip("'-"):
+        tokens.pop()
+    deduped = []
+    for token in tokens:
+        if token.casefold().strip("'-") not in {item.casefold().strip("'-") for item in deduped}:
+            deduped.append(token)
+    tokens = deduped
+    if len(tokens) < 2 or len(tokens) > 4:
+        return ""
+    if any(len(token.strip("'-")) < 2 or token.casefold().strip("'-") in ROLE_WORDS for token in tokens):
+        return ""
+    return " ".join(token[0].upper() + token[1:] for token in tokens)
+
+
+def normalized_person_name(value: str) -> str:
+    return " ".join(_tokens(clean_person_name(value)))
+
+
+def _person_rank(row: dict) -> tuple:
+    title = str(row.get("title") or "").strip()
+    title_quality = int(bool(title) and title.casefold() not in {"team member", "person", "founder"})
+    return (int(bool(row.get("known_emails"))), title_quality, len(title),
+            int(row.get("source_kind") == "schema_org_person"), -len(row.get("source_url") or ""))
+
+
+def _merge_person(found: dict, row: dict) -> None:
+    key = (row["domain"] or row["company_id"], normalized_person_name(row["name"]))
+    current = found.get(key)
+    if current is None:
+        found[key] = row
+        return
+    preferred, other = (row, current) if _person_rank(row) > _person_rank(current) else (current, row)
+    preferred["known_emails"] = list(dict.fromkeys(current.get("known_emails", []) + row.get("known_emails", [])))
+    candidates = {candidate.get("email", "").casefold(): candidate for candidate in
+                  current.get("candidate_emails", []) + row.get("candidate_emails", []) if candidate.get("email")}
+    preferred["candidate_emails"] = sorted(candidates.values(), key=lambda candidate:
+        (bool(candidate.get("inferred")), -float(candidate.get("confidence") or 0), candidate.get("email", "")))
+    preferred["candidate_email_count"] = len(preferred["candidate_emails"])
+    if not preferred.get("title") or preferred["title"] == "Team member":
+        preferred["title"] = other.get("title") or "Team member"
+    found[key] = preferred
 
 
 def _pattern_local(name: str, local: str) -> str | None:
@@ -60,7 +126,7 @@ def infer_email(name: str, known_addresses: list[str], pattern_hint: str | None 
 
 def _person_record(page: dict, name: str, title: str, source_kind: str, public_emails: list[str], contacts: list[dict]) -> dict:
     company_id = page["company_id"]
-    name = re.sub(r"\s+", " ", name).strip(" ,|-")
+    name = clean_person_name(re.sub(r"\s+", " ", name).strip(" ,|-"))
     name_emails = list(dict.fromkeys(email.lower() for email in public_emails
         if _pattern_local(name, email.rsplit("@", 1)[0])))
     if not name_emails:
@@ -131,11 +197,13 @@ def find_people(pages: list[dict], contacts: list[dict] | None = None) -> list[d
         for person in schema_people:
             if not isinstance(person, dict) or not person.get("name"):
                 continue
-            name, title = str(person["name"]).strip(), str(person.get("jobTitle") or "Team member").strip()
+            name, title = clean_person_name(str(person["name"]).strip()), str(person.get("jobTitle") or "Team member").strip()
+            if not name:
+                continue
             email = str(person.get("email") or "").strip().lower()
             emails = ([email] if email and EMAIL_RE.fullmatch(email) else []) + public_emails
             row = _person_record(page, name, title, "schema_org_person", emails, contacts)
-            found[(row["company_id"], name.casefold())] = row
+            _merge_person(found, row)
         blocks = list(page.get("people_blocks") or [])
         if (page.get("source") == "yc_public_profile" and page.get("text")
                 and not any(next(_names_near_titles(block), None) for block in blocks)):
@@ -151,8 +219,11 @@ def find_people(pages: list[dict], contacts: list[dict] | None = None) -> list[d
             for name, title in _names_near_titles(block):
                 if len(name) > 80:
                     continue
+                name = clean_person_name(name)
+                if not name:
+                    continue
                 row = _person_record(page, name, title, "public_page", block_emails + public_emails, contacts)
-                found[(row["company_id"], name.casefold())] = row
+                _merge_person(found, row)
     people = list(found.values())
     # Learn the domain format from publicly listed person emails, then apply it to
     # other names at that same company. A generic inbox never teaches this pattern.

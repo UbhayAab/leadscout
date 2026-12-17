@@ -20,8 +20,30 @@ leadscout run campaigns/india-msme.yaml --max-companies 10 --output-dir ../leads
 The example job profile is broad. Edit a private profile's role, location,
 remote-work, and keyword preferences to narrow its results. The sales campaigns
 discover India and UAE based YC companies dynamically; no company or people
-rows are bundled. The India campaign finds startup prospects; it does not prove
-that a company is officially registered as an MSME.
+rows are bundled. Country labels alone are not treated as geography proof.
+Results carry `region_evidence` from source location metadata, public page
+addresses or text, phone prefixes, and country-code domains. Missing campaign
+country evidence lowers the lead score.
+
+The India campaign remains an MSME-candidate funnel, not an official
+registration check. It records public signals such as Udyam or MSME mentions,
+employee counts, incorporation wording such as Pvt Ltd, large-company funding
+signals, and IndiaMART, TradeIndia, or Justdial listings when supplied through
+permitted public sources. A small-business match uses explicit Udyam or MSME
+registration wording, a stated company team size of 50 or fewer, an early-stage
+funding signal, or an India business directory source, and is suppressed by
+large-company signals. A page that merely markets to MSMEs does not count as
+evidence that the company itself is small. These are relevance clues, not a legal
+MSME classification. The live YC campaign uses YC's public India company data
+and each company's public website. It evaluates a 40-company candidate pool,
+then ranks the requested output count by explicit small-business evidence,
+operating status, and region evidence before collecting person contacts. YC's
+public company profile `Team Size` text
+is parsed as an employee-count signal. The live run also checked logged-out
+IndiaMART, TradeIndia, and Justdial directory pages with robots-aware GETs.
+Their returned pages did not expose parseable business listing cards or
+company-site links to this collector, so none of those directory records were
+used. Login-gated directories are not scraped.
 
 ## Job seekers
 

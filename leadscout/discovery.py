@@ -169,6 +169,10 @@ def discover(config: dict, *, limit: int | None = None, fetcher: PoliteFetcher |
                         continue
                     if item:
                         item["country"] = source.get("country", "")
+                        item["region_source_text"] = location_text
+                        for field in ("team_size", "employee_count", "funding_stage", "total_funding", "status", "description"):
+                            if record.get(field) not in (None, "", []):
+                                item[field] = record[field]
                         output.setdefault(item["domain"], item)
             elif kind == "hn_hiring":
                 url = source.get("url", "https://hn.algolia.com/api/v1/search_by_date?tags=ask_hn&query=%22Who%20is%20hiring%3F%22&hitsPerPage=100")
